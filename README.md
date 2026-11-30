@@ -13,7 +13,7 @@ Konsepnya sama — timeline deklaratif, komponen, animasi per-frame — tapi jal
 | Bahasa | React / TypeScript | Python |
 | Renderer | Headless Chrome (browser full) | Pillow + NumPy langsung ke frame |
 | Dependensi | Node.js + Chromium | 4 paket pip + FFmpeg |
-| Instalasi | Berat (npm + Chromium download) | `pip install pillow numpy faster-whisper scipy` |
+| Instalasi | Berat (npm + Chromium download) | `pip install pillow numpy faster-whisper scipy "av<19"` |
 | Biaya AI | Struktur proyek React verbose → boros token kalau ditulis AI | API ringkas 1 file SKILL.md → AI tinggal nulis `scene.py` pendek |
 
 Jadi: **Remotion = React → Chrome → frame; Mini-Remotion = Python → Pillow → frame**. Nama "Mini-" karena ini versi miniatur-nya: subset fitur yang cukup untuk video vertikal faceless, kinetic typography, dan subtitle karaoke. Proyek ini dibuat justru karena alur kerja AI (tulis kode → render) butuh API yang hemat token, bukan ekosistem React yang besar.
@@ -34,7 +34,7 @@ cd mini-remotion
 
 python3 -m venv .venv
 source .venv/bin/activate
-pip install pillow numpy faster-whisper scipy
+pip install pillow numpy faster-whisper scipy "av<19"
 ```
 
 Butuh `ffmpeg` & `ffprobe` di PATH (`brew install ffmpeg` di macOS).
@@ -83,6 +83,9 @@ python cli.py render scene.py --audio voiceover.mp3 --out output.mp4
 # Render + musik latar sintetis + SFX pada detik tertentu (audio final dirakit otomatis)
 python cli.py render scene.py --audio vo.mp3 --bgm calm --sfx "whoosh@0.5,click@3.2" --out output.mp4
 
+# Render + musik dari file (di-loop kalau lebih pendek dari video)
+python cli.py render scene.py --audio vo.mp3 --bgm-file musik.mp3 --out output.mp4
+
 # Preview 1 frame aja (cepat, buat cek layout)
 python cli.py preview scene.py --sec 1.5 --out preview.png
 ```
@@ -98,17 +101,47 @@ python cli.py caption --audio vo.mp3 --badge "FAKTA" --bgm energetic --sfx "iris
 
 Ini langsung transkrip audio (Whisper, default bahasa Indonesia), pecah per chunk kata, lalu render subtitle karaoke dengan highlight per kata.
 
+### 4. Timeline presisi dari naskah
+
+Kalau ada naskah tertulis, timing kata jadi jauh lebih akurat (ejaan Whisper yang salah dikoreksi ke naskah, boundary kalimat di-snap ke jeda bicara asli).
+
+```bash
+# naskah.txt = satu kalimat per baris
+python cli.py timeline --audio vo.mp3 --script naskah.txt --out timeline.json --srt out.srt
+
+# atau langsung render caption pakai naskah
+python cli.py caption --audio vo.mp3 --script naskah.txt --srt out.srt --out caption.mp4
+```
+
+### 5. QC video
+
+```bash
+python cli.py qc output.mp4 --times 1.5,20,40
+```
+
+Cek durasi/codec, loudness (LUFS/TP), dan bikin contact sheet frame kunci di `_qc/`.
+
 ## Audio Sintetis (BGM & SFX)
 
 Musik dan efek suara **di-generate dari nol** dengan NumPy/SciPy — tidak perlu file audio tambahan.
 
-**Musik latar** (`--bgm`):
+**Musik latar** (`--bgm`, atau `--bgm-file musik.mp3` untuk file asli yang di-loop):
 | Mood | Karakter |
 |---|---|
 | `calm` | Pad chord lembut, kick tipis, BPM 76 — cocok explainer |
 | `energetic` | Chord cerah + kick/hat lebih rapat, BPM 110 |
 
 BGM otomatis **di-duck** (volume turun) saat voiceover bicara, naik lagi saat sepi.
+
+Level stem mengikuti pola seri (bisa diubah lewat parameter `mix()`):
+
+| Stem | Target mean |
+|---|---|
+| BGM | −33 dB (`bgm_db`) |
+| SFX | −31 dB (`sfx_db`) |
+| VO | +1.5 dB (`vo_gain_db`) |
+
+Audio final di-**loudnorm 2-pass** ke −14 LUFS / TP −1.9, lalu ditulis `<out>_mix_qc.json` + stem WAV untuk QC.
 
 **SFX** (`--sfx`, format `nama@detik:volume=x:pan=y`):
 | Nama | Suara |

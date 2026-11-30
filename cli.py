@@ -8,8 +8,10 @@ from engine.core import Composition, get_audio_duration
 from engine.sequence import Sequence
 from engine.layout import VStack, Badge, CaptionHighlight
 from engine.transcribe import extract_word_timestamps, group_words_into_chunks
+from engine.timeline import align_script, caption_chunks, snap_script, to_srt, key_times
+from engine.qc import qc_mp4
 from engine.mix import mix as mix_audio
-import tempfile, os, subprocess
+import tempfile, os, subprocess, json
 
 def load_composition_from_script(script_path: str) -> Composition:
     path = Path(script_path).resolve()
@@ -28,17 +30,19 @@ def load_composition_from_script(script_path: str) -> Composition:
 
 def build_final_audio(args, duration: float) -> str | None:
     """Rakit audio final (VO + BGM + SFX) jika ada layer audio sintetis. Return path WAV."""
-    if not (args.bgm or args.sfx):
+    if not (args.bgm or args.sfx or args.bgm_file):
         return None
     tmp = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
     tmp.close()
     mix_audio(
         vo_path=args.audio,
         bgm_mood=args.bgm,
+        bgm_path=args.bgm_file,
         bgm_volume=args.bgm_volume,
         sfx_spec=args.sfx,
         duration=duration,
         out_path=tmp.name,
+        qc_path=os.path.splitext(args.out)[0] + "_mix_qc.json",
     )
     return tmp.name
 
@@ -46,7 +50,7 @@ def cmd_render(args):
     comp = load_composition_from_script(args.script)
     duration = get_audio_duration(args.audio) if args.audio else comp.total_duration
     audio_for_mux = args.audio
-    if args.bgm or args.sfx:
+    if args.bgm or args.sfx or args.bgm_file:
         print("Merakit audio (VO + BGM + SFX)...")
         audio_for_mux = build_final_audio(args, duration)
     comp.export(
@@ -71,8 +75,17 @@ def cmd_caption(args):
         model_size=args.model,
         language=args.lang
     )
-    chunks = group_words_into_chunks(words, max_words_per_chunk=args.max_words)
     total_dur = get_audio_duration(args.audio)
+
+    if args.script:
+        script = open(args.script, encoding="utf-8").read()
+        word_t, bounds = snap_script(align_script(words, script), script, args.audio)
+        chunks = caption_chunks(word_t, script, max_words_per_chunk=args.max_words)
+        print("scene bounds:", [s["t0"] for s in bounds["scene"]])
+        if args.srt:
+            open(args.srt, "w", encoding="utf-8").write(to_srt(chunks))
+    else:
+        chunks = group_words_into_chunks(words, max_words_per_chunk=args.max_words)
 
     if chunks:
         chunks[-1]["duration_sec"] = max(
@@ -99,12 +112,37 @@ def cmd_caption(args):
         ))
 
     audio_for_mux = args.audio
-    if args.bgm or args.sfx:
+    if args.bgm or args.sfx or args.bgm_file:
         print("Merakit audio (VO + BGM + SFX)...")
         audio_for_mux = build_final_audio(args, total_dur)
     comp.export(output_path=args.out, audio_path=audio_for_mux, fit_to_audio=True)
     if audio_for_mux and audio_for_mux != args.audio:
         os.unlink(audio_for_mux)
+
+def cmd_timeline(args):
+    words = extract_word_timestamps(args.audio, model_size=args.model, language=args.lang)
+    script = open(args.script, encoding="utf-8").read()
+    word_t, bounds = snap_script(align_script(words, script), script, args.audio)
+    chunks = caption_chunks(word_t, script, max_words_per_chunk=args.max_words)
+
+    out = {"bounds": bounds, "chunks": chunks}
+    if args.keys:
+        keys = json.load(open(args.keys, encoding="utf-8"))
+        out["keytimes"] = key_times(word_t, script, keys)
+    with open(args.out, "w", encoding="utf-8") as f:
+        json.dump(out, f, indent=1, ensure_ascii=False)
+    if args.srt:
+        with open(args.srt, "w", encoding="utf-8") as f:
+            f.write(to_srt(chunks))
+    print("boundary:", [s["t0"] for s in bounds["scene"]])
+    print("caption:", len(chunks), "pill |", args.out, "|", args.srt or "-")
+
+
+def cmd_qc(args):
+    times = [float(x) for x in args.times.split(",")] if args.times else None
+    r = qc_mp4(args.mp4, times, args.out_dir)
+    print("sheet:", r["sheet"])
+
 
 def main():
     parser = argparse.ArgumentParser(prog="mini-remotion", description="CLI Engine Motion Graphics Python")
@@ -115,6 +153,7 @@ def main():
     p_render.add_argument("--audio", default=None, help="Path file audio voiceover (opsional)")
     p_render.add_argument("--out", default="output.mp4", help="Nama file output MP4")
     p_render.add_argument("--bgm", default=None, help="Musik latar sintetis: calm | energetic")
+    p_render.add_argument("--bgm-file", default=None, help="File musik latar (mp3/wav), di-loop kalau pendek")
     p_render.add_argument("--bgm-volume", type=float, default=0.35, help="Volume BGM 0.0-1.0 (default 0.35)")
     p_render.add_argument("--sfx", default=None, help='Daftar SFX sintetis: "whoosh@0.5,click@3.2"')
     p_render.set_defaults(func=cmd_render)
@@ -133,9 +172,29 @@ def main():
     p_cap.add_argument("--lang", default="id", help="Kode bahasa audio (default: id)")
     p_cap.add_argument("--max-words", type=int, default=6, help="Maksimal kata per layar")
     p_cap.add_argument("--bgm", default=None, help="Musik latar sintetis: calm | energetic")
+    p_cap.add_argument("--bgm-file", default=None, help="File musik latar (mp3/wav), di-loop kalau pendek")
     p_cap.add_argument("--bgm-volume", type=float, default=0.35, help="Volume BGM 0.0-1.0 (default 0.35)")
     p_cap.add_argument("--sfx", default=None, help='Daftar SFX sintetis: "whoosh@0.5,click@3.2"')
+    p_cap.add_argument("--script", default=None, help="Naskah (satu kalimat per baris) untuk timing presisi")
+    p_cap.add_argument("--srt", default=None, help="Path SRT opsional (hanya dengan --script)")
     p_cap.set_defaults(func=cmd_caption)
+
+    p_tl = sub.add_parser("timeline", help="Align naskah ke timing Whisper -> bounds + caption + SRT")
+    p_tl.add_argument("--audio", required=True, help="Path file voiceover")
+    p_tl.add_argument("--script", required=True, help="File naskah, satu kalimat per baris")
+    p_tl.add_argument("--out", default="timeline.json", help="Output JSON (bounds + chunks)")
+    p_tl.add_argument("--srt", default=None, help="Path SRT opsional")
+    p_tl.add_argument("--keys", default=None, help='JSON {"invert":1,"gelap2":2} untuk cue animasi/SFX')
+    p_tl.add_argument("--model", default="base", help="Ukuran model faster-whisper (tiny/base/small)")
+    p_tl.add_argument("--lang", default="id", help="Kode bahasa audio (default: id)")
+    p_tl.add_argument("--max-words", type=int, default=6, help="Maksimal kata per layar")
+    p_tl.set_defaults(func=cmd_timeline)
+
+    p_qc = sub.add_parser("qc", help="QC MP4: durasi, loudness, contact sheet frame kunci")
+    p_qc.add_argument("mp4", help="Path file video")
+    p_qc.add_argument("--times", default=None, help='Daftar detik dipisah koma: "1.5,8,20"')
+    p_qc.add_argument("--out-dir", default=None, help="Folder output (default: <video_dir>/_qc)")
+    p_qc.set_defaults(func=cmd_qc)
 
     args = parser.parse_args()
     args.func(args)

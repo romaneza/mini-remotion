@@ -1,5 +1,7 @@
 """Mix audio: gabung VO + BGM (auto-duck) + SFX pada timestamp tertentu."""
 import json
+import os
+import subprocess
 import numpy as np
 import wave
 from .audiosynth import sfx as synth_sfx, bgm as synth_bgm, SR
@@ -68,31 +70,62 @@ def parse_sfx_spec(spec: str) -> list[dict]:
         items.append(entry)
     return items
 
+def _db(x: float) -> float:
+    return 20 * np.log10(max(float(x), 1e-9))
+
+
+def _measure(path: str) -> tuple[float, float]:
+    """(LUFS, true peak dBTP) via loudnorm."""
+    r = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-nostats", "-i", path, "-af",
+         "loudnorm=I=-14:TP=-1.9:LRA=11:print_format=json", "-f", "null", "-"],
+        capture_output=True, text=True).stderr
+    m = json.loads(r[r.rindex("{"):r.rindex("}") + 1])
+    return float(m["input_i"]), float(m["input_tp"])
+
+
+def _set_mean_db(x: np.ndarray, target_db: float) -> np.ndarray:
+    """Set level stem ke target mean |x| (pola seri: BGM -33, SFX -31)."""
+    return x * 10 ** ((target_db - _db(np.abs(x).mean())) / 20)
+
+
 def mix(vo_path: str | None, bgm_mood: str | None, bgm_volume: float,
-        sfx_spec: str | None, duration: float, out_path: str) -> str:
-    """Rakit audio final: VO + BGM ducked + SFX, simpan WAV 16-bit stereo."""
+        sfx_spec: str | None, duration: float, out_path: str,
+        bgm_db: float = -33.0, sfx_db: float = -31.0, vo_gain_db: float = 1.5,
+        bgm_path: str | None = None, qc_path: str | None = None) -> str:
+    """Rakit audio final: VO + BGM ducked + SFX, loudnorm -14 LUFS, simpan WAV."""
     n = int(duration * SR)
     vo = _load_wav(vo_path) if vo_path else None
-    if len(vo) < n:
-        vo = np.pad(vo, ((0, n - len(vo)), (0, 0)))
-    else:
-        vo = vo[:n]
-    vo_level = np.max(np.abs(vo)) if len(vo) else 0
-    if vo_level > 1e-9:
-        vo = vo / vo_level * 0.92  # normalisasi VO
-
-    tracks = []
+    vo_len = len(vo) if vo is not None else 0
     if vo is not None:
-        tracks.append(vo)
+        if len(vo) < n:
+            vo = np.pad(vo, ((0, n - len(vo)), (0, 0)))
+        else:
+            vo = vo[:n]
+        vo_level = np.max(np.abs(vo))
+        if vo_level > 1e-9:
+            vo = vo / vo_level * 0.92  # normalisasi VO
+        vo = vo * 10 ** (vo_gain_db / 20)
 
-    if bgm_mood:
-        bgm = synth_bgm(duration, mood=bgm_mood, volume=1.0)
+    bgm_stem = None
+    if bgm_path or bgm_mood:
+        if bgm_path:
+            bgm = _load_wav(bgm_path)
+            if len(bgm) < n:  # loop musik pendek
+                reps = int(np.ceil(n / max(len(bgm), 1)))
+                bgm = np.tile(bgm, (reps, 1))[:n]
+            else:
+                bgm = bgm[:n]
+        else:
+            bgm = synth_bgm(duration, mood=bgm_mood, volume=1.0)
         if vo is not None:
             bgm = auto_duck(bgm, vo)
-        bgm *= bgm_volume
-        tracks.append(bgm)
+        # bgm_volume 0.35 = level seri; knob tetap berfungsi sebagai offset dB
+        bgm_stem = _set_mean_db(bgm, bgm_db + _db(bgm_volume / 0.35))
 
+    sfx_stem = None
     if sfx_spec:
+        sfx_stem = np.zeros((n, 2))
         for item in parse_sfx_spec(sfx_spec):
             clip = synth_sfx(item["name"], **item.get("kwargs", {}))
             clip = clip * item.get("volume", 0.8)
@@ -100,22 +133,61 @@ def mix(vo_path: str | None, bgm_mood: str | None, bgm_volume: float,
             if start >= n:
                 continue
             end = min(n, start + len(clip))
-            pad = np.zeros((n, 2))
-            pad[start:end] = clip[:end - start]
-            tracks.append(pad)
+            sfx_stem[start:end] += clip[:end - start]
+        sfx_stem = _set_mean_db(sfx_stem, sfx_db)
 
+    tracks = [t for t in (vo, bgm_stem, sfx_stem) if t is not None]
     if not tracks:
         raise ValueError("Tidak ada track audio untuk di-mix.")
     mixed = sum(tracks)
     peak = np.max(np.abs(mixed))
-    if peak > 1.0:
-        mixed /= peak  # limiter sederhana
-    # tulis wav 16-bit
-    import wave
-    pcm = (np.clip(mixed, -1, 1) * 32767).astype(np.int16)
-    with wave.open(out_path, "wb") as w:
+    if peak > 0.99:  # headroom sebelum loudnorm (gain linear, balance tetap)
+        mixed = mixed * (0.99 / peak)
+
+    tmp = out_path + ".pre.wav"
+    _write_wav(tmp, mixed)
+    # kompresi -> loudnorm (target -14 LUFS, TP -1.9) -> trim gain sisa
+    subprocess.run(
+        ["ffmpeg", "-y", "-v", "error", "-i", tmp, "-af",
+         "acompressor=threshold=-20dB:ratio=4:attack=8:release=250,"
+         "loudnorm=I=-14:TP=-1.9:LRA=11,alimiter=limit=0.95:level=false",
+         "-c:a", "pcm_s16le", out_path], check=True)
+    os.unlink(tmp)
+
+    final = _load_wav(out_path)
+    i, tp = _measure(out_path)
+    gain_db = -14.0 - i
+    if tp + gain_db > -1.9:
+        gain_db = -1.9 - tp  # sudah mentok ceiling true-peak
+    if abs(gain_db) > 0.05:
+        final = final * 10 ** (gain_db / 20)
+        _write_wav(out_path, final)
+
+    if qc_path:
+        qc = {}
+        for name, stem in (("bgm_stem", bgm_stem), ("sfx_stem", sfx_stem)):
+            if stem is None:
+                continue
+            tail = stem[vo_len:] if vo is not None else stem
+            if len(tail) == 0:
+                tail = stem
+            qc[name] = {"mean_db": round(_db(np.abs(stem).mean()), 1),
+                        "tail_mean_db": round(_db(np.abs(tail).mean()), 1)}
+            stem_path = f"{os.path.splitext(qc_path)[0]}_{name}.wav"
+            _write_wav(stem_path, stem)
+        final = _load_wav(out_path)
+        qc["final"] = {"mean_db": round(_db(np.abs(final).mean()), 1),
+                       "peak_db": round(_db(np.abs(final).max()), 1)}
+        with open(qc_path, "w") as f:
+            json.dump(qc, f, indent=1)
+        print(json.dumps(qc, indent=1))
+    return out_path
+
+
+def _write_wav(path: str, data: np.ndarray):
+    pcm = (np.clip(data, -1, 1) * 32767).astype(np.int16)
+    with wave.open(path, "wb") as w:
         w.setnchannels(2)
         w.setsampwidth(2)
         w.setframerate(SR)
         w.writeframes(pcm.tobytes())
-    return out_path
