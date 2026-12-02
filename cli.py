@@ -9,9 +9,16 @@ from engine.sequence import Sequence
 from engine.layout import VStack, Badge, CaptionHighlight
 from engine.transcribe import extract_word_timestamps, group_words_into_chunks
 from engine.timeline import align_script, caption_chunks, snap_script, to_srt, key_times
-from engine.qc import qc_mp4
+from engine.qc import qc_mp4, qc_layout
 from engine.mix import mix as mix_audio
 import tempfile, os, subprocess, json
+
+def merge_sfx(comp, spec: str | None) -> str | None:
+    """Gabung cue SFX yang dideklarasikan di scene dengan --sfx manual."""
+    items = [f"{name}@{t:.3f}" for name, t in comp.all_cues()]
+    if spec:
+        items.append(spec)
+    return ",".join(items) if items else None
 
 def load_composition_from_script(script_path: str) -> Composition:
     path = Path(script_path).resolve()
@@ -48,6 +55,7 @@ def build_final_audio(args, duration: float) -> str | None:
 
 def cmd_render(args):
     comp = load_composition_from_script(args.script)
+    args.sfx = merge_sfx(comp, args.sfx)
     duration = get_audio_duration(args.audio) if args.audio else comp.total_duration
     audio_for_mux = args.audio
     if args.bgm or args.sfx or args.bgm_file:
@@ -56,7 +64,8 @@ def cmd_render(args):
     comp.export(
         output_path=args.out,
         audio_path=audio_for_mux,
-        fit_to_audio=bool(args.audio)
+        fit_to_audio=bool(args.audio),
+        chunk_sec=args.chunk_sec,
     )
     if audio_for_mux and audio_for_mux != args.audio:
         os.unlink(audio_for_mux)
@@ -112,10 +121,12 @@ def cmd_caption(args):
         ))
 
     audio_for_mux = args.audio
+    args.sfx = merge_sfx(comp, args.sfx)
     if args.bgm or args.sfx or args.bgm_file:
         print("Merakit audio (VO + BGM + SFX)...")
         audio_for_mux = build_final_audio(args, total_dur)
-    comp.export(output_path=args.out, audio_path=audio_for_mux, fit_to_audio=True)
+    comp.export(output_path=args.out, audio_path=audio_for_mux, fit_to_audio=True,
+                chunk_sec=args.chunk_sec)
     if audio_for_mux and audio_for_mux != args.audio:
         os.unlink(audio_for_mux)
 
@@ -144,6 +155,17 @@ def cmd_qc(args):
     print("sheet:", r["sheet"])
 
 
+def cmd_check(args):
+    comp = load_composition_from_script(args.script)
+    times = [float(x) for x in args.times.split(",")] if args.times else None
+    safe = tuple(int(x) for x in args.safe.split(",")) if args.safe else None
+    if safe and len(safe) != 4:
+        sys.exit("[Error] --safe harus 4 angka: x1,y1,x2,y2")
+    r = qc_layout(comp, safe_box=safe, times=times, samples=args.samples,
+                  out_dir=args.out_dir, min_overlap=args.min_overlap)
+    sys.exit(1 if r["issues"] else 0)
+
+
 def main():
     parser = argparse.ArgumentParser(prog="mini-remotion", description="CLI Engine Motion Graphics Python")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -156,6 +178,8 @@ def main():
     p_render.add_argument("--bgm-file", default=None, help="File musik latar (mp3/wav), di-loop kalau pendek")
     p_render.add_argument("--bgm-volume", type=float, default=0.35, help="Volume BGM 0.0-1.0 (default 0.35)")
     p_render.add_argument("--sfx", default=None, help='Daftar SFX sintetis: "whoosh@0.5,click@3.2"')
+    p_render.add_argument("--chunk-sec", type=float, default=0.0,
+                          help="Render per potongan detik (mis. 8.6) supaya bisa dilanjutkan")
     p_render.set_defaults(func=cmd_render)
 
     p_prev = sub.add_parser("preview", help="Render 1 frame PNG untuk cek layout cepat")
@@ -177,6 +201,8 @@ def main():
     p_cap.add_argument("--sfx", default=None, help='Daftar SFX sintetis: "whoosh@0.5,click@3.2"')
     p_cap.add_argument("--script", default=None, help="Naskah (satu kalimat per baris) untuk timing presisi")
     p_cap.add_argument("--srt", default=None, help="Path SRT opsional (hanya dengan --script)")
+    p_cap.add_argument("--chunk-sec", type=float, default=0.0,
+                       help="Render per potongan detik supaya bisa dilanjutkan")
     p_cap.set_defaults(func=cmd_caption)
 
     p_tl = sub.add_parser("timeline", help="Align naskah ke timing Whisper -> bounds + caption + SRT")
@@ -195,6 +221,15 @@ def main():
     p_qc.add_argument("--times", default=None, help='Daftar detik dipisah koma: "1.5,8,20"')
     p_qc.add_argument("--out-dir", default=None, help="Folder output (default: <video_dir>/_qc)")
     p_qc.set_defaults(func=cmd_qc)
+
+    p_check = sub.add_parser("check", help="Cek tata letak: keluar safe area / elemen tumpang tindih")
+    p_check.add_argument("script", help="Path ke file Python yang mendefinisikan variabel `comp`")
+    p_check.add_argument("--times", default=None, help='Daftar detik dipisah koma: "1.5,8,20"')
+    p_check.add_argument("--samples", type=int, default=9, help="Jumlah sampel otomatis (default 9)")
+    p_check.add_argument("--safe", default=None, help='Safe area x1,y1,x2,y2 (mis. "0,0,1080,1560")')
+    p_check.add_argument("--min-overlap", type=int, default=8, help="Toleransi tumpang tindih px (default 8)")
+    p_check.add_argument("--out-dir", default="_qc", help="Folder output contact sheet")
+    p_check.set_defaults(func=cmd_check)
 
     args = parser.parse_args()
     args.func(args)

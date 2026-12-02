@@ -20,11 +20,17 @@ Jadi: **Remotion = React → Chrome → frame; Mini-Remotion = Python → Pillow
 
 ## Fitur
 
-- 🎞️ **Timeline deklaratif** — komposisi dari `Sequence` + transisi fade-out otomatis
-- 🧩 **Komponen siap pakai** — `Text`, `Badge`, `ImageBox`, `VStack`, `CaptionHighlight` (subtitle karaoke)
-- ✨ **Animasi** — `interpolate()` dengan kurva easing, `spring()` fisik
+- 🎞️ **Timeline deklaratif** — komposisi dari `Sequence`, fade-out otomatis
+- 🧩 **Komponen siap pakai** — `Text`, `Badge`, `ImageBox`, `VStack`, `Stack` (tumpang tindih + `z`), `CaptionHighlight` (subtitle karaoke)
+- ✨ **Animasi per komponen** — `slide_up/down/left/right`, `zoom_in/out`, `pop`, `rotate_in`, `mask_reveal_*`, `fade`, semuanya lewat satu transform layer (`opacity`, `delay_sec`, `offset`)
+- 🎬 **12 transisi antar scene** — `crossfade`, `slide_*`, `wipe_*`, `iris`, `door`, `blur`
+- 🎥 **Kamera** — zoom + pan seluruh frame (ken burns / push-in) tanpa mengubah komponen
+- 🌄 **Background** — gradient, vignette, grain statis (seed tetap, tidak berkedip)
+- 📐 **Auto-fit teks** — `Text` otomatis mengecil kalau kepanjangan (`max_height`)
+- ✅ **Cek tata letak otomatis** — `cli check`: elemen keluar safe area / sibling bertumpuk, lengkap contact sheet
 - 🎙️ **Auto-caption** — ekstraksi timestamp kata per kata via [Faster-Whisper](https://github.com/SYSTRAN/faster-whisper), di-highlight real-time ala TikTok/Reels
 - 🔊 **Audio sintetis** — musik latar (2 mood) + SFX (whoosh, shutter, click, iris, riser) dibuat dari nol via NumPy/SciPy, **tanpa aset eksternal**, dengan auto-duck saat voiceover bicara
+- 🧱 **Render bertahap** — `--chunk-sec` memotong render per N detik, kalau berhenti tinggal jalankan perintah yang sama (potongan yang sudah jadi di-skip)
 
 ## Instalasi
 
@@ -86,9 +92,17 @@ python cli.py render scene.py --audio vo.mp3 --bgm calm --sfx "whoosh@0.5,click@
 # Render + musik dari file (di-loop kalau lebih pendek dari video)
 python cli.py render scene.py --audio vo.mp3 --bgm-file musik.mp3 --out output.mp4
 
+# Render bertahap 8.6 detik per potongan (bisa dilanjutkan kalau berhenti)
+python cli.py render scene.py --out output.mp4 --chunk-sec 8.6
+
 # Preview 1 frame aja (cepat, buat cek layout)
 python cli.py preview scene.py --sec 1.5 --out preview.png
+
+# Cek tata letak otomatis: keluar safe area Shorts / elemen bertumpuk
+python cli.py check scene.py --safe "0,0,1080,1560" --samples 9
 ```
+
+Contoh lengkap semua fitur ada di [`demo_features.py`](demo_features.py).
 
 ### 3. Auto-caption instan
 
@@ -120,6 +134,40 @@ python cli.py qc output.mp4 --times 1.5,20,40
 ```
 
 Cek durasi/codec, loudness (LUFS/TP), dan bikin contact sheet frame kunci di `_qc/`.
+
+### 6. Transisi, kamera, background
+
+```python
+from engine import Composition, Sequence, VStack, Badge, Text
+
+comp = Composition(
+    width=1080, height=1920, fps=30,
+    bg_gradient=((12, 14, 32), (48, 20, 12)),   # gradient vertikal (pengganti bg_color)
+    bg_grain=4, bg_vignette=0.45,               # grain statis + vignette
+    camera={"zoom": (1.0, 1.08), "pan": ((0, 0), (0, -30))},  # push-in + geser
+)
+
+comp.add_sequence(Sequence(0.0, 3.0, VStack(children=[
+    Badge("CONTOH"),
+    Text("Scene pertama", size=84, anim="zoom_in"),
+], gap=36), cues=[("whoosh", 0.1)]))
+
+comp.add_sequence(Sequence(3.0, 3.0, VStack(children=[
+    Badge("IRIS", bg_color=(0, 140, 255)),
+    Text("Transisi iris", size=84, anim="pop"),
+], gap=36),
+    transition="iris", transition_sec=0.7,   # transisi di AWAL scene ini
+    cues=[("iris", 0.05)]))                  # detik lokal, otomatis ikut ke --sfx
+```
+
+**Transisi scene** (`transition=`): `crossfade`, `slide_left/right/up/down`,
+`wipe_left/right/up/down`, `iris`, `door`, `blur`, `cut`.
+Catatan: `slide_*` = scene baru masuk menimpa, bukan push.
+
+**Animasi komponen** (`anim=`): `none`, `fade`, `slide_up/down/left/right`,
+`zoom_in`, `zoom_out`, `pop`, `rotate_in`, `mask_reveal_left/right/up/down`.
+Semua komponen juga menerima `delay_sec`, `distance`, `anim_duration`,
+`opacity`, `z`, dan `offset=(x, y)`.
 
 ## Audio Sintetis (BGM & SFX)
 
@@ -159,18 +207,44 @@ Contoh: `--sfx "whoosh@0.5:volume=0.6,iris@2.0"`
 ### Core (`engine.core`)
 | | |
 |---|---|
-| `Composition(width=1080, height=1920, fps=30, bg_color=(16,16,20))` | Wadah utama → `.add_sequence(seq)` |
-| `Sequence(start_sec, duration_sec, root, fade_out_sec=0.35)` | Potongan timeline + fade-out |
+| `Composition(width=1080, height=1920, fps=30, bg_color=(16,16,20), bg_gradient=None, bg_grain=0, bg_vignette=0, bg_seed=7, camera=None)` | Wadah utama → `.add_sequence(seq)` |
+| `Sequence(start_sec, duration_sec, root, fade_out_sec=0.35, transition="cut", transition_sec=0.0, cues=None)` | Potongan timeline + transisi masuk + cue SFX |
+| `.export(out, audio_path=None, chunk_sec=0, resume=True, crf=18, preset="medium")` | Render MP4; `chunk_sec` bikin render bertahap + bisa dilanjutkan |
+| `.all_cues() -> [(nama, detik_global)]` | Cue SFX dari semua scene |
 | `get_audio_duration(path) -> float` | Durasi audio via `ffprobe` |
 
 ### Layout (`engine.layout`)
+Semua komponen menerima `anim`, `delay_sec`, `distance`, `anim_duration`, `opacity`, `z`, `offset`.
+
 | Komponen | Fungsi |
 |---|---|
 | `VStack(children, gap=28)` | Susun vertikal, auto center |
-| `Text(text, size=56, color, max_width=900, bold=True, align="center", delay_sec=0.0, anim="slide_up"\|"fade"\|None)` | Teks multi-baris + animasi |
-| `Badge(label, bg_color=(255,107,0), text_color, size=32, delay_sec=0.0)` | Pill/badge pop-in |
-| `ImageBox(image_path, width=860, height=520, radius=28, border_color, border_width, delay_sec=0.0, anim="scale_in"\|"slide_up"\|None)` | Gambar rounded + border |
-| `CaptionHighlight(words, size=62, max_width=880, highlight_bg=(255,107,0), align="center")` | Subtitle karaoke per kata |
+| `Stack(children)` | Semua anak di titik sama, urut `z` (tumpang tindih) |
+| `Text(text, size=56, color, max_width=900, max_height=None, bold=True, align="center", min_size=24, delay_sec=0.0, anim="slide_up")` | Teks multi-baris, auto-shrink kalau tidak muat |
+| `Badge(label, bg_color=(255,107,0), text_color, size=32, delay_sec=0.0, anim="slide_up")` | Pill/badge pop-in |
+| `ImageBox(image_path, width=860, height=520, radius=28, border_color, border_width, delay_sec=0.0, anim="scale_in")` | Gambar rounded + border |
+| `CaptionHighlight(words, size=58, max_width=900, highlight_bg=(255,107,0), align="center")` | Subtitle karaoke per kata |
+
+### Transform & Transisi (`engine.transform`, `engine.transition`)
+| | |
+|---|---|
+| `composite(canvas, tile, x, y, state, opacity=1.0)` | Tempel tile dengan geser/scale/rotate/alpha/reveal |
+| `camera_crop(img, zoom, pan, anchor=(0.5,0.5))` | Zoom + geser seluruh frame |
+| `blend(canvas, layer, kind, p)` | Transisi scene, `kind` ∈ `TRANSITIONS` |
+| `TRANSITIONS` | `cut`, `crossfade`, `slide_*`, `wipe_*`, `iris`, `door`, `blur` |
+
+### Background (`engine.background`)
+| | |
+|---|---|
+| `gradient(size, top, bottom, horizontal=False)` | Gradient dua warna |
+| `vignette(img, strength=0.5)` | Gelapkan pinggir |
+| `grain(img, amount=6, seed=7)` | Noise statis (deterministik) |
+
+### QC (`engine.qc`)
+| | |
+|---|---|
+| `qc_mp4(path, key_times=None, out_dir=None)` | Durasi, loudness, contact sheet |
+| `qc_layout(comp, safe_box=None, times=None, samples=9, min_overlap=8)` | Cek safe area + sibling bertumpuk → `{"issues", "sheet"}` |
 
 ### Transkripsi (`engine.transcribe`)
 | | |
@@ -183,7 +257,9 @@ Contoh: `--sfx "whoosh@0.5:volume=0.6,iris@2.0"`
 |---|---|
 | `interpolate(frame, (f0,f1), (v0,v1), easing=ease_out_cubic) -> float` | Animasi frame → nilai |
 | `spring(frame, fps=30, delay_sec=0.0, damping=12.0, stiffness=180.0) -> float` | Animasi spring 0→1 |
-| Easing: `linear`, `ease_out_cubic`, `ease_in_out_cubic` | |
+| `anim_state(anim, local_frame, fps, delay_sec=0, distance=60, duration_sec=0.5) -> dict` | Nama animasi → `{dx, dy, scale, rotate, alpha, reveal}` |
+| `ANIMS` | Daftar animasi komponen yang valid |
+| Easing: `linear`, `ease_out_quad`, `ease_out_cubic`, `ease_in_out_cubic`, `ease_in_out_sine` | |
 
 ### Audio Sintetis (`engine.audiosynth`)
 | | |
@@ -201,7 +277,17 @@ Contoh: `--sfx "whoosh@0.5:volume=0.6,iris@2.0"`
 
 ## Pasang sebagai Skill AI (opsional)
 
-Buat `SKILL.md` (contoh ada di repo) dan daftarkan ke direktori skills agent lo (mis. `~/.claude/skills/mini-remotion/SKILL.md`) — jadi agent bisa langsung bikin & render video tanpa ngarang API.
+`SKILL.md` di repo ini adalah versi master. Daftarkan sebagai symlink ke folder skills agent supaya selalu ikut update:
+
+```bash
+REPO="$HOME/Documents/Bikin video dari coding/mini_remotion"
+for d in ~/.claude/skills ~/.config/opencode/skills ~/.codex/skills ~/.gemini/skills; do
+  mkdir -p "$d/mini-remotion"
+  ln -sf "$REPO/SKILL.md" "$d/mini-remotion/SKILL.md"
+done
+```
+
+Dengan begitu agent bisa langsung bikin & render video tanpa ngarang API.
 
 ## Lisensi
 

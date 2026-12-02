@@ -1,5 +1,8 @@
 from PIL import Image, ImageDraw, ImageFont, ImageOps
-from .motion import spring, interpolate
+
+from .motion import anim_state
+from .transform import composite
+
 
 def load_font(size: int, bold: bool = True) -> ImageFont.FreeTypeFont:
     candidates = [
@@ -14,12 +17,53 @@ def load_font(size: int, bold: bool = True) -> ImageFont.FreeTypeFont:
             continue
     return ImageFont.load_default()
 
+
+def _scratch_draw() -> ImageDraw.ImageDraw:
+    return ImageDraw.Draw(Image.new("L", (1, 1)))
+
+
 class Component:
+    """Dasar semua elemen. Gambar ke tile RGBA, lalu transform + tempel ke canvas."""
+
+    anim = "none"
+    delay_sec = 0.0
+    distance = 60.0
+    anim_duration = 0.5
+    opacity = 1.0
+    z = 0
+    offset = (0, 0)
+    last_box: tuple[int, int, int, int] | None = None
+
     def measure(self, draw: ImageDraw.ImageDraw) -> tuple[int, int]:
         raise NotImplementedError
 
-    def render(self, canvas: Image.Image, x: int, y: int, local_frame: int, fps: int):
+    def draw_tile(self, local_frame: int, fps: int) -> Image.Image:
         raise NotImplementedError
+
+    def render(self, canvas: Image.Image, x: int, y: int, local_frame: int, fps: int):
+        tile = self.draw_tile(local_frame, fps)
+        if tile is None:
+            return
+        state = anim_state(
+            self.anim, local_frame, fps,
+            self.delay_sec, self.distance, self.anim_duration,
+        )
+        ox, oy = self.offset
+        self.last_box = composite(canvas, tile, x + ox, y + oy, state, self.opacity)
+
+    def walk(self):
+        yield self
+        for child in getattr(self, "children", []):
+            yield from child.walk()
+
+
+def _apply_anim_kwargs(obj, kwargs: dict):
+    for key in ("anim", "delay_sec", "distance", "anim_duration", "opacity", "z", "offset"):
+        if key in kwargs:
+            setattr(obj, key, kwargs.pop(key))
+    if kwargs:
+        raise TypeError(f"Parameter tidak dikenal: {', '.join(kwargs)}")
+
 
 class Text(Component):
     def __init__(
@@ -28,82 +72,92 @@ class Text(Component):
         size: int = 56,
         color: tuple[int, int, int] = (245, 245, 247),
         max_width: int = 900,
+        max_height: int | None = None,
         line_spacing: int = 14,
         bold: bool = True,
         align: str = "center",
         delay_sec: float = 0.0,
-        anim: str = "slide_up"
+        anim: str = "slide_up",
+        min_size: int = 24,
+        **kwargs,
     ):
         self.text = text
-        self.font = load_font(size, bold=bold)
+        self.size = size
+        self.bold = bold
         self.color = color
         self.max_width = max_width
+        self.max_height = max_height
         self.line_spacing = line_spacing
         self.align = align
+        self.min_size = min_size
         self.delay_sec = delay_sec
         self.anim = anim
+        _apply_anim_kwargs(self, kwargs)
+        self.font = load_font(size, bold=bold)
         self._lines: list[str] = []
+        self._tile: Image.Image | None = None
 
-    def _wrap_text(self, draw: ImageDraw.ImageDraw) -> list[str]:
+    def _wrap(self, draw: ImageDraw.ImageDraw, font, max_width: int) -> list[str]:
         words = self.text.split(" ")
-        lines, current_line = [], []
+        lines, current = [], []
         for word in words:
-            test_line = " ".join(current_line + [word])
-            bbox = draw.textbbox((0, 0), test_line, font=self.font)
-            if (bbox[2] - bbox[0]) <= self.max_width or not current_line:
-                current_line.append(word)
+            test = " ".join(current + [word])
+            bbox = draw.textbbox((0, 0), test, font=font)
+            if (bbox[2] - bbox[0]) <= max_width or not current:
+                current.append(word)
             else:
-                lines.append(" ".join(current_line))
-                current_line = [word]
-        if current_line:
-            lines.append(" ".join(current_line))
+                lines.append(" ".join(current))
+                current = [word]
+        if current:
+            lines.append(" ".join(current))
         return lines
 
+    def _fit(self):
+        """Auto-shrink: perkecil font sampai muat max_width & max_height."""
+        draw = _scratch_draw()
+        size = self.size
+        while True:
+            font = load_font(size, bold=self.bold)
+            lines = self._wrap(draw, font, self.max_width)
+            bboxes = [draw.textbbox((0, 0), line, font=font) for line in lines]
+            heights = [b[3] - b[1] for b in bboxes]
+            total_h = sum(heights) + self.line_spacing * max(0, len(lines) - 1)
+            fits_w = max((b[2] - b[0] for b in bboxes), default=0) <= self.max_width
+            fits_h = self.max_height is None or total_h <= self.max_height
+            if (fits_w and fits_h) or size <= self.min_size:
+                return font, lines, bboxes, total_h
+            size = max(self.min_size, size - 2)
+
     def measure(self, draw: ImageDraw.ImageDraw) -> tuple[int, int]:
-        self._lines = self._wrap_text(draw)
-        max_w, total_h = 0, 0
-        for i, line in enumerate(self._lines):
-            bbox = draw.textbbox((0, 0), line, font=self.font)
-            w = bbox[2] - bbox[0]
-            h = bbox[3] - bbox[1]
-            max_w = max(max_w, w)
-            total_h += h + (self.line_spacing if i < len(self._lines) - 1 else 0)
-        return max_w, total_h
+        if getattr(self, "_cached_size", None):
+            return self._cached_size
+        _, lines, _, total_h = self._fit()
+        self._lines = lines
+        self._cached_size = (self.max_width, total_h)
+        return self._cached_size
 
-    def render(self, canvas: Image.Image, x: int, y: int, local_frame: int, fps: int):
-        draw = ImageDraw.Draw(canvas, "RGBA")
-        if not self._lines:
-            self.measure(draw)
-
-        delay_f = int(self.delay_sec * fps)
-        if self.anim == "slide_up":
-            prog = spring(local_frame, fps=fps, delay_sec=self.delay_sec)
-            offset_y = int((1.0 - prog) * 50)
-            alpha = int(min(255, max(0, prog * 255)))
-        elif self.anim == "fade":
-            alpha = int(interpolate(local_frame, (delay_f, delay_f + 15), (0, 255)))
-            offset_y = 0
-        else:
-            alpha, offset_y = 255, 0
-
-        if alpha <= 0:
-            return
-
-        curr_y = y + offset_y
-        for line in self._lines:
-            bbox = draw.textbbox((0, 0), line, font=self.font)
+    def draw_tile(self, local_frame: int, fps: int) -> Image.Image:
+        if self._tile is not None:
+            return self._tile
+        font, lines, bboxes, total_h = self._fit()
+        self._lines = lines
+        tile = Image.new("RGBA", (self.max_width, max(1, total_h)), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(tile)
+        curr_y = 0
+        for line, bbox in zip(lines, bboxes):
             line_w = bbox[2] - bbox[0]
-            line_h = bbox[3] - bbox[1]
-
             if self.align == "center":
-                draw_x = x + (self.max_width - line_w) // 2
+                draw_x = (self.max_width - line_w) // 2
             elif self.align == "right":
-                draw_x = x + (self.max_width - line_w)
+                draw_x = self.max_width - line_w
             else:
-                draw_x = x
+                draw_x = 0
+            draw.text((draw_x - bbox[0], curr_y - bbox[1]), line,
+                      font=font, fill=(*self.color, 255))
+            curr_y += (bbox[3] - bbox[1]) + self.line_spacing
+        self._tile = tile
+        return tile
 
-            draw.text((draw_x, curr_y), line, font=self.font, fill=(*self.color, alpha))
-            curr_y += line_h + self.line_spacing
 
 class Badge(Component):
     def __init__(
@@ -113,7 +167,10 @@ class Badge(Component):
         text_color: tuple[int, int, int] = (255, 255, 255),
         size: int = 32,
         padding: tuple[int, int] = (28, 12),
-        delay_sec: float = 0.0
+        delay_sec: float = 0.0,
+        anim: str = "slide_up",
+        distance: float = 25.0,
+        **kwargs,
     ):
         self.label = label
         self.bg_color = bg_color
@@ -121,30 +178,34 @@ class Badge(Component):
         self.font = load_font(size, bold=True)
         self.pad_x, self.pad_y = padding
         self.delay_sec = delay_sec
+        self.anim = anim
+        self.distance = distance
+        _apply_anim_kwargs(self, kwargs)
+        self._tile: Image.Image | None = None
 
     def measure(self, draw: ImageDraw.ImageDraw) -> tuple[int, int]:
         bbox = draw.textbbox((0, 0), self.label, font=self.font)
         return (bbox[2] - bbox[0]) + self.pad_x * 2, (bbox[3] - bbox[1]) + self.pad_y * 2
 
-    def render(self, canvas: Image.Image, x: int, y: int, local_frame: int, fps: int):
-        draw = ImageDraw.Draw(canvas, "RGBA")
-        prog = spring(local_frame, fps=fps, delay_sec=self.delay_sec)
-        alpha = int(min(255, max(0, prog * 255)))
-        if alpha <= 0:
-            return
-        w, h = self.measure(draw)
-        offset_y = int((1.0 - prog) * 25)
-        draw.rounded_rectangle(
-            [x, y + offset_y, x + w, y + h + offset_y],
-            radius=h // 2,
-            fill=(*self.bg_color, alpha)
-        )
+    def draw_tile(self, local_frame: int, fps: int) -> Image.Image:
+        if self._tile is not None:
+            return self._tile
+        draw_h = _scratch_draw()
+        bbox = draw_h.textbbox((0, 0), self.label, font=self.font)
+        text_w, text_h = bbox[2] - bbox[0], bbox[3] - bbox[1]
+        w, h = text_w + self.pad_x * 2, text_h + self.pad_y * 2
+        tile = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(tile)
+        draw.rounded_rectangle([0, 0, w - 1, h - 1], radius=h // 2, fill=(*self.bg_color, 255))
         draw.text(
-            (x + self.pad_x, y + self.pad_y + offset_y - 2),
+            (self.pad_x - bbox[0], (h - text_h) // 2 - bbox[1]),
             self.label,
             font=self.font,
-            fill=(*self.text_color, alpha)
+            fill=(*self.text_color, 255),
         )
+        self._tile = tile
+        return tile
+
 
 class ImageBox(Component):
     def __init__(
@@ -156,7 +217,8 @@ class ImageBox(Component):
         border_color: tuple[int, int, int] | None = (55, 55, 65),
         border_width: int = 3,
         delay_sec: float = 0.0,
-        anim: str = "scale_in"
+        anim: str = "scale_in",
+        **kwargs,
     ):
         self.width = width
         self.height = height
@@ -165,6 +227,7 @@ class ImageBox(Component):
         self.border_width = border_width
         self.delay_sec = delay_sec
         self.anim = anim
+        _apply_anim_kwargs(self, kwargs)
 
         raw_img = Image.open(image_path).convert("RGBA")
         fitted = ImageOps.fit(raw_img, (width, height), method=Image.Resampling.LANCZOS)
@@ -180,41 +243,18 @@ class ImageBox(Component):
     def measure(self, draw: ImageDraw.ImageDraw) -> tuple[int, int]:
         return self.width, self.height
 
-    def render(self, canvas: Image.Image, x: int, y: int, local_frame: int, fps: int):
-        prog = spring(local_frame, fps=fps, delay_sec=self.delay_sec)
-        alpha = int(min(255, max(0, prog * 255)))
-        if alpha <= 0:
-            return
-
-        img_to_paste = self._prepared_img.copy()
-        draw_x, draw_y = x, y
-
-        if self.anim == "scale_in":
-            scale = 0.88 + 0.12 * prog
-            new_w = max(1, int(self.width * scale))
-            new_h = max(1, int(self.height * scale))
-            img_to_paste = img_to_paste.resize((new_w, new_h), Image.Resampling.LANCZOS)
-            draw_x = x + (self.width - new_w) // 2
-            draw_y = y + (self.height - new_h) // 2
-        elif self.anim == "slide_up":
-            draw_y = y + int((1.0 - prog) * 45)
-
-        if alpha < 255:
-            r, g, b, a = img_to_paste.split()
-            a = a.point(lambda p: int(p * (alpha / 255.0)))
-            img_to_paste = Image.merge("RGBA", (r, g, b, a))
-
-        canvas.paste(img_to_paste, (draw_x, draw_y), img_to_paste)
-
+    def draw_tile(self, local_frame: int, fps: int) -> Image.Image:
+        img = self._prepared_img.copy()
         if self.border_color and self.border_width > 0:
-            draw = ImageDraw.Draw(canvas, "RGBA")
-            w_curr, h_curr = img_to_paste.size
+            draw = ImageDraw.Draw(img)
             draw.rounded_rectangle(
-                [draw_x, draw_y, draw_x + w_curr, draw_y + h_curr],
-                radius=int(self.radius * (w_curr / self.width)),
-                outline=(*self.border_color, alpha),
-                width=self.border_width
+                [0, 0, self.width - 1, self.height - 1],
+                radius=self.radius,
+                outline=(*self.border_color, 255),
+                width=self.border_width,
             )
+        return img
+
 
 class CaptionHighlight(Component):
     def __init__(
@@ -229,7 +269,8 @@ class CaptionHighlight(Component):
         highlight_bg: tuple[int, int, int] = (255, 107, 0),
         pill_pad: tuple[int, int] = (14, 6),
         pill_radius: int = 14,
-        align: str = "center"
+        align: str = "center",
+        **kwargs,
     ):
         self.words = words
         self.font = load_font(size, bold=True)
@@ -243,6 +284,7 @@ class CaptionHighlight(Component):
         self.pill_radius = pill_radius
         self.align = align
         self._wrapped_lines: list[list[dict]] = []
+        _apply_anim_kwargs(self, kwargs)
 
     def _layout_words(self, draw: ImageDraw.ImageDraw) -> list[list[dict]]:
         lines: list[list[dict]] = []
@@ -253,7 +295,7 @@ class CaptionHighlight(Component):
             bbox = draw.textbbox((0, 0), item["word"], font=self.font)
             w = bbox[2] - bbox[0]
             h = bbox[3] - bbox[1]
-            word_info = {**item, "w": w, "h": h}
+            word_info = {**item, "w": w, "h": h, "ox": bbox[0], "oy": bbox[1]}
 
             added_w = w if not current_line else (self.word_spacing + w)
             if current_w + added_w <= self.max_width or not current_line:
@@ -269,33 +311,39 @@ class CaptionHighlight(Component):
         return lines
 
     def measure(self, draw: ImageDraw.ImageDraw) -> tuple[int, int]:
-        self._wrapped_lines = self._layout_words(draw)
-        max_w, total_h = 0, 0
-        for i, line in enumerate(self._wrapped_lines):
-            line_w = sum(w["w"] for w in line) + self.word_spacing * max(0, len(line) - 1)
-            line_h = max((w["h"] for w in line), default=0)
-            max_w = max(max_w, line_w)
-            total_h += line_h + (self.line_spacing if i < len(self._wrapped_lines) - 1 else 0)
-        return max_w, total_h
-
-    def render(self, canvas: Image.Image, x: int, y: int, local_frame: int, fps: int):
-        draw = ImageDraw.Draw(canvas, "RGBA")
         if not self._wrapped_lines:
-            self.measure(draw)
+            self._wrapped_lines = self._layout_words(draw)
+        total_h = 0
+        for i, line in enumerate(self._wrapped_lines):
+            line_h = max((w["h"] for w in line), default=0)
+            total_h += line_h + (self.line_spacing if i < len(self._wrapped_lines) - 1 else 0)
+        return self.max_width, total_h
+
+    def draw_tile(self, local_frame: int, fps: int) -> Image.Image:
+        draw_h = _scratch_draw()
+        if not self._wrapped_lines:
+            self.measure(draw_h)
 
         current_sec = local_frame / fps
-        curr_y = y
+        total_h = sum(
+            max((w["h"] for w in line), default=0)
+            + (self.line_spacing if i < len(self._wrapped_lines) - 1 else 0)
+            for i, line in enumerate(self._wrapped_lines)
+        )
+        tile = Image.new("RGBA", (self.max_width, max(1, total_h)), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(tile)
+        curr_y = 0
 
         for line in self._wrapped_lines:
             line_w = sum(w["w"] for w in line) + self.word_spacing * max(0, len(line) - 1)
             line_h = max((w["h"] for w in line), default=0)
 
             if self.align == "center":
-                curr_x = x + (self.max_width - line_w) // 2
+                curr_x = (self.max_width - line_w) // 2
             elif self.align == "right":
-                curr_x = x + (self.max_width - line_w)
+                curr_x = self.max_width - line_w
             else:
-                curr_x = x
+                curr_x = 0
 
             for w_info in line:
                 is_active = w_info["start"] <= current_sec <= w_info["end"]
@@ -306,24 +354,31 @@ class CaptionHighlight(Component):
                             curr_x - self.pill_pad_x,
                             curr_y - self.pill_pad_y,
                             curr_x + w_info["w"] + self.pill_pad_x,
-                            curr_y + line_h + self.pill_pad_y + 4
+                            curr_y + line_h + self.pill_pad_y + 4,
                         ],
                         radius=self.pill_radius,
-                        fill=(*self.highlight_bg, 255)
+                        fill=(*self.highlight_bg, 255),
                     )
                     text_color = (*self.active_text_color, 255)
                 else:
                     text_color = (*self.base_color, 255)
 
-                draw.text((curr_x, curr_y), w_info["word"], font=self.font, fill=text_color)
+                draw.text((curr_x - w_info["ox"], curr_y - w_info["oy"]), w_info["word"],
+                          font=self.font, fill=text_color)
                 curr_x += w_info["w"] + self.word_spacing
 
             curr_y += line_h + self.line_spacing
+        return tile
+
 
 class VStack(Component):
-    def __init__(self, children: list[Component], gap: int = 28):
+    def __init__(self, children: list[Component], gap: int = 28, delay_sec: float = 0.0,
+                 anim: str = "none", **kwargs):
         self.children = children
         self.gap = gap
+        self.delay_sec = delay_sec
+        self.anim = anim
+        _apply_anim_kwargs(self, kwargs)
 
     def measure(self, draw: ImageDraw.ImageDraw) -> tuple[int, int]:
         max_w, total_h = 0, 0
@@ -333,15 +388,72 @@ class VStack(Component):
             total_h += h + (self.gap if i < len(self.children) - 1 else 0)
         return max_w, total_h
 
-    def render(self, canvas: Image.Image, x: int, y: int, local_frame: int, fps: int):
-        draw = ImageDraw.Draw(canvas, "RGBA")
+    def _draw_children(self, layer: Image.Image, local_frame: int, fps: int) -> int:
+        draw = ImageDraw.Draw(layer)
         _, total_h = self.measure(draw)
-        canvas_w, canvas_h = canvas.size
+        canvas_w, canvas_h = layer.size
+        top = (canvas_h - total_h) // 2
 
-        curr_y = (canvas_h - total_h) // 2
+        curr_y = top
         for child in self.children:
             child_w, child_h = child.measure(draw)
             box_w = child.max_width if isinstance(child, (Text, CaptionHighlight)) else child_w
             child_x = (canvas_w - box_w) // 2
-            child.render(canvas, child_x, curr_y, local_frame, fps)
+            child.render(layer, child_x, curr_y, local_frame, fps)
             curr_y += child_h + self.gap
+        return top
+
+    def render(self, canvas: Image.Image, x: int, y: int, local_frame: int, fps: int):
+        if self.anim in ("none", "cut"):
+            top = self._draw_children(canvas, local_frame, fps)
+            self.last_box = (0, top, canvas.size[0], canvas.size[1] - top * 2)
+            return
+        layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+        top = self._draw_children(layer, local_frame, fps)
+        state = anim_state(self.anim, local_frame, fps, self.delay_sec,
+                           self.distance, self.anim_duration)
+        composite(canvas, layer, 0, 0, state, self.opacity)
+        self.last_box = (0, top, canvas.size[0], canvas.size[1] - top * 2)
+
+
+class Stack(Component):
+    """Semua anak digambar di titik yang sama, urut `z` (kecil dulu)."""
+
+    def __init__(self, children: list[Component], gap: int = 0, delay_sec: float = 0.0,
+                 anim: str = "none", **kwargs):
+        self.children = children
+        self.gap = gap
+        self.delay_sec = delay_sec
+        self.anim = anim
+        _apply_anim_kwargs(self, kwargs)
+
+    def _sorted(self) -> list[Component]:
+        return sorted(self.children, key=lambda c: c.z)
+
+    def measure(self, draw: ImageDraw.ImageDraw) -> tuple[int, int]:
+        max_w, max_h = 0, 0
+        for child in self.children:
+            w, h = child.measure(draw)
+            max_w, max_h = max(max_w, w), max(max_h, h)
+        return max_w, max_h
+
+    def _draw_children(self, layer: Image.Image, local_frame: int, fps: int):
+        draw = ImageDraw.Draw(layer)
+        w, h = self.measure(draw)
+        canvas_w, canvas_h = layer.size
+        top = (canvas_h - h) // 2
+        for child in self._sorted():
+            cw, ch = child.measure(draw)
+            box_w = child.max_width if isinstance(child, (Text, CaptionHighlight)) else cw
+            child.render(layer, (canvas_w - box_w) // 2, top + (h - ch) // 2, local_frame, fps)
+        return top
+
+    def render(self, canvas: Image.Image, x: int, y: int, local_frame: int, fps: int):
+        if self.anim in ("none", "cut"):
+            self._draw_children(canvas, local_frame, fps)
+            return
+        layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+        self._draw_children(layer, local_frame, fps)
+        state = anim_state(self.anim, local_frame, fps, self.delay_sec,
+                           self.distance, self.anim_duration)
+        composite(canvas, layer, 0, 0, state, self.opacity)
