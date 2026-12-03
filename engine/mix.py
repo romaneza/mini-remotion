@@ -89,11 +89,39 @@ def _set_mean_db(x: np.ndarray, target_db: float) -> np.ndarray:
     return x * 10 ** ((target_db - _db(np.abs(x).mean())) / 20)
 
 
+def _silence_gate(n: int, duration: float, spans, fade_sec: float = 0.12) -> np.ndarray:
+    """Envelope 0..1 sepanjang n sample: 0 di dalam rentang hening, 1 di luar.
+
+    Tepi diberi rampa pendek supaya tidak berbunyi "kletek".
+    """
+    gate = np.ones(n)
+    fade = max(1, int(fade_sec * SR))
+    for span in spans or []:
+        t0, t1 = float(span[0]), float(span[1])
+        a, b = int(max(0.0, t0) * SR), int(min(duration, t1) * SR)
+        if b <= a:
+            continue
+        gate[a:b] = 0.0
+        # rampa turun sebelum t0 dan naik setelah t1
+        lo = max(0, a - fade)
+        if a > lo:
+            gate[lo:a] = np.minimum(gate[lo:a], np.linspace(1.0, 0.0, a - lo))
+        hi = min(n, b + fade)
+        if hi > b:
+            gate[b:hi] = np.minimum(gate[b:hi], np.linspace(0.0, 1.0, hi - b))
+    return gate
+
+
 def mix(vo_path: str | None, bgm_mood: str | None, bgm_volume: float,
         sfx_spec: str | None, duration: float, out_path: str,
         bgm_db: float = -33.0, sfx_db: float = -31.0, vo_gain_db: float = 1.5,
-        bgm_path: str | None = None, qc_path: str | None = None) -> str:
-    """Rakit audio final: VO + BGM ducked + SFX, loudnorm -14 LUFS, simpan WAV."""
+        bgm_path: str | None = None, qc_path: str | None = None,
+        silence: list | tuple | None = None, silence_fade: float = 0.12) -> str:
+    """Rakit audio final: VO + BGM ducked + SFX, loudnorm -14 LUFS, simpan WAV.
+
+    `silence` = [(t0, t1), ...] detik GLOBAL: musik & SFX dihentikan (dengan
+    rampa pendek di tepinya) untuk jeda dramatis. VO tetap berbunyi.
+    """
     n = int(duration * SR)
     vo = _load_wav(vo_path) if vo_path else None
     vo_len = len(vo) if vo is not None else 0
@@ -139,6 +167,13 @@ def mix(vo_path: str | None, bgm_mood: str | None, bgm_volume: float,
     tracks = [t for t in (vo, bgm_stem, sfx_stem) if t is not None]
     if not tracks:
         raise ValueError("Tidak ada track audio untuk di-mix.")
+    if silence:
+        gate = _silence_gate(n, duration, silence, silence_fade)
+        if bgm_stem is not None:
+            bgm_stem = bgm_stem * gate[:, None]
+        if sfx_stem is not None:
+            sfx_stem = sfx_stem * gate[:, None]
+        tracks = [t for t in (vo, bgm_stem, sfx_stem) if t is not None]
     mixed = sum(tracks)
     peak = np.max(np.abs(mixed))
     if peak > 0.99:  # headroom sebelum loudnorm (gain linear, balance tetap)

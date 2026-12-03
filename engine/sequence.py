@@ -16,6 +16,7 @@ class Sequence:
         transition: str = "cut",
         transition_sec: float = 0.0,
         cues: list | dict | None = None,
+        silence: list | tuple | None = None,
     ):
         self.start_sec = start_sec
         self.duration_sec = duration_sec
@@ -24,6 +25,9 @@ class Sequence:
         self.transition = transition
         self.transition_sec = transition_sec
         self.cues = cues
+        # jeda dramatis: [(t0, t1), ...] dalam detik LOKAL scene; musik & SFX
+        # dihentikan di rentang itu (VO tetap). Contoh: [(3.2, 3.8)]
+        self.silence = silence
 
     def is_active(self, global_frame: int, fps: int) -> bool:
         start_f = int(self.start_sec * fps)
@@ -77,4 +81,16 @@ class Sequence:
                 out.extend((name, self.start_sec + float(t)) for t in local_sec)
             else:
                 out.append((name, self.start_sec + float(local_sec)))
+        return out
+
+    def all_silence(self) -> list[tuple[float, float]]:
+        """Rentang hening lokal -> waktu global (dipakai mix untuk jeda dramatis)."""
+        if not self.silence:
+            return []
+        out = []
+        for span in self.silence:
+            t0, t1 = float(span[0]), float(span[1])
+            if t1 <= t0:
+                continue
+            out.append((self.start_sec + t0, self.start_sec + t1))
         return out

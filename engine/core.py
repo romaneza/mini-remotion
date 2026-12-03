@@ -89,7 +89,11 @@ class Composition:
             layer = seq.render_layer(frame_idx, self.fps, size)
             if layer is None:
                 continue
-            local_sec = frame_idx / self.fps - seq.start_sec
+            # Hitung dari frame start yang sama dengan yang dipakai is_active().
+            # Kalau pakai frame_idx/fps - start_sec, frame pertama tiap scene bisa
+            # local_sec negatif (start_sec bukan kelipatan 1/fps) -> transisi dilewati
+            # dan scene baru nempel full 1 frame alias flash.
+            local_sec = (frame_idx - int(seq.start_sec * self.fps)) / self.fps
             if (seq.transition and seq.transition != "cut"
                     and seq.transition_sec > 0
                     and 0.0 <= local_sec < seq.transition_sec):
