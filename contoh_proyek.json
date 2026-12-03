@@ -1,0 +1,341 @@
+{
+  "version": 1,
+  "composition": {
+    "width": 1080,
+    "height": 1920,
+    "fps": 30,
+    "bg_color": [
+      18,
+      18,
+      22
+    ],
+    "bg_gradient": [
+      [
+        12,
+        14,
+        32
+      ],
+      [
+        48,
+        20,
+        12
+      ]
+    ],
+    "bg_grain": 4,
+    "bg_vignette": 0.45,
+    "bg_seed": 7,
+    "camera": {
+      "zoom": [
+        1.0,
+        1.08
+      ],
+      "pan": [
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          -30
+        ]
+      ],
+      "anchor": [
+        0.5,
+        0.5
+      ]
+    }
+  },
+  "audio": {
+    "voiceover": null,
+    "bgm": "calm",
+    "bgm_file": null,
+    "bgm_volume": 0.35,
+    "sfx": []
+  },
+  "render": {
+    "out": "output.mp4",
+    "chunk_sec": 0.0,
+    "crf": 18,
+    "preset": "medium"
+  },
+  "sequences": [
+    {
+      "start_sec": 0.0,
+      "duration_sec": 3.0,
+      "fade_out_sec": 0.35,
+      "transition": "cut",
+      "transition_sec": 0.0,
+      "cues": [
+        [
+          "whoosh",
+          0.1
+        ]
+      ],
+      "root": {
+        "type": "VStack",
+        "gap": 36,
+        "children": [
+          {
+            "type": "Badge",
+            "label": "CONTOH",
+            "bg_color": [
+              255,
+              107,
+              0
+            ],
+            "text_color": [
+              255,
+              255,
+              255
+            ],
+            "size": 32,
+            "padding": [
+              28,
+              12
+            ],
+            "anim": "slide_up",
+            "delay_sec": 0.0,
+            "distance": 25.0,
+            "anim_duration": 0.5,
+            "opacity": 1.0,
+            "z": 0,
+            "offset": [
+              0,
+              0
+            ]
+          },
+          {
+            "type": "Text",
+            "text": "Tiga scene,\ntiga transisi",
+            "size": 84,
+            "color": [
+              245,
+              245,
+              247
+            ],
+            "max_width": 900,
+            "max_height": null,
+            "line_spacing": 14,
+            "bold": true,
+            "align": "center",
+            "min_size": 24,
+            "anim": "zoom_in",
+            "delay_sec": 0.0,
+            "distance": 60.0,
+            "anim_duration": 0.5,
+            "opacity": 1.0,
+            "z": 0,
+            "offset": [
+              0,
+              0
+            ]
+          },
+          {
+            "type": "Text",
+            "text": "gradient + grain + kamera",
+            "size": 40,
+            "color": [
+              200,
+              200,
+              210
+            ],
+            "max_width": 900,
+            "max_height": null,
+            "line_spacing": 14,
+            "bold": true,
+            "align": "center",
+            "min_size": 24,
+            "anim": "slide_up",
+            "delay_sec": 0.3,
+            "distance": 60.0,
+            "anim_duration": 0.5,
+            "opacity": 1.0,
+            "z": 0,
+            "offset": [
+              0,
+              0
+            ]
+          }
+        ],
+        "anim": "none",
+        "delay_sec": 0.0,
+        "distance": 60.0,
+        "anim_duration": 0.5,
+        "opacity": 1.0,
+        "z": 0,
+        "offset": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "start_sec": 3.0,
+      "duration_sec": 3.0,
+      "fade_out_sec": 0.35,
+      "transition": "iris",
+      "transition_sec": 0.7,
+      "cues": [
+        [
+          "iris",
+          0.05
+        ]
+      ],
+      "root": {
+        "type": "VStack",
+        "gap": 36,
+        "children": [
+          {
+            "type": "Badge",
+            "label": "IRIS",
+            "bg_color": [
+              0,
+              140,
+              255
+            ],
+            "text_color": [
+              255,
+              255,
+              255
+            ],
+            "size": 32,
+            "padding": [
+              28,
+              12
+            ],
+            "anim": "slide_up",
+            "delay_sec": 0.0,
+            "distance": 25.0,
+            "anim_duration": 0.5,
+            "opacity": 1.0,
+            "z": 0,
+            "offset": [
+              0,
+              0
+            ]
+          },
+          {
+            "type": "Text",
+            "text": "Transisi iris",
+            "size": 84,
+            "color": [
+              245,
+              245,
+              247
+            ],
+            "max_width": 900,
+            "max_height": null,
+            "line_spacing": 14,
+            "bold": true,
+            "align": "center",
+            "min_size": 24,
+            "anim": "pop",
+            "delay_sec": 0.0,
+            "distance": 60.0,
+            "anim_duration": 0.5,
+            "opacity": 1.0,
+            "z": 0,
+            "offset": [
+              0,
+              0
+            ]
+          }
+        ],
+        "anim": "none",
+        "delay_sec": 0.0,
+        "distance": 60.0,
+        "anim_duration": 0.5,
+        "opacity": 1.0,
+        "z": 0,
+        "offset": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "start_sec": 6.0,
+      "duration_sec": 2.0,
+      "fade_out_sec": 0.35,
+      "transition": "wipe_left",
+      "transition_sec": 0.5,
+      "cues": [
+        [
+          "shutter",
+          0.0
+        ]
+      ],
+      "root": {
+        "type": "Stack",
+        "gap": 0,
+        "children": [
+          {
+            "type": "Text",
+            "text": "Tumpang tindih",
+            "size": 96,
+            "color": [
+              245,
+              245,
+              247
+            ],
+            "max_width": 900,
+            "max_height": null,
+            "line_spacing": 14,
+            "bold": true,
+            "align": "center",
+            "min_size": 24,
+            "anim": "none",
+            "delay_sec": 0.0,
+            "distance": 60.0,
+            "anim_duration": 0.5,
+            "opacity": 1.0,
+            "z": 0,
+            "offset": [
+              0,
+              0
+            ]
+          },
+          {
+            "type": "Badge",
+            "label": "z = 1",
+            "bg_color": [
+              255,
+              107,
+              0
+            ],
+            "text_color": [
+              255,
+              255,
+              255
+            ],
+            "size": 32,
+            "padding": [
+              28,
+              12
+            ],
+            "anim": "pop",
+            "delay_sec": 0.4,
+            "distance": 25.0,
+            "anim_duration": 0.5,
+            "opacity": 1.0,
+            "z": 1,
+            "offset": [
+              0,
+              -110
+            ]
+          }
+        ],
+        "anim": "none",
+        "delay_sec": 0.0,
+        "distance": 60.0,
+        "anim_duration": 0.5,
+        "opacity": 1.0,
+        "z": 0,
+        "offset": [
+          0,
+          0
+        ]
+      }
+    }
+  ]
+}
