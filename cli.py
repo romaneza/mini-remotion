@@ -166,6 +166,77 @@ def cmd_check(args):
     sys.exit(1 if r["issues"] else 0)
 
 
+def cmd_render_spec(args):
+    """Render dari file proyek JSON (format Mini-Remotion Studio)."""
+    from studio.build import cues_from_text
+    from studio.project import load_project
+    from studio.render import render_project
+
+    proj = load_project(args.project, warn=lambda m: print(f"[info] {m}"))
+    base = str(Path(args.project).resolve().parent)
+
+    # --style: terapkan STYLE.md sebelum render (palet & tipografi)
+    if getattr(args, "style", None):
+        from engine.style import apply_style, load_style
+        style = load_style(args.style)
+        apply_style(proj, style, force=True)
+        print(f"Style diterapkan: {style.get('name')} ({args.style})")
+
+    # --readcheck: cek keterbacaan dulu; berhenti kalau ada yang gagal
+    if getattr(args, "readcheck", False):
+        from engine.readcheck import readcheck
+        from studio.build import build_composition
+        res = readcheck(build_composition(proj), verbose=True)
+        if not res["ok"]:
+            sys.exit("[Error] Ada teks yang tidak cukup waktu baca. "
+                     "Perpanjang durasi scene atau pendekkan teksnya.")
+
+    if args.bgm:
+        proj.setdefault("audio", {})["bgm"] = args.bgm
+    if args.sfx:
+        if args.sfx.strip().lower() == "auto":
+            proj.setdefault("audio", {})["sfx_mode"] = "auto"
+        else:
+            sfx = list(proj.setdefault("audio", {}).get("sfx") or [])
+            sfx.extend(cues_from_text(args.sfx))
+            proj["audio"]["sfx"] = sfx
+    out = render_project(proj, base_dir=base, out_path=args.out, log=print)
+
+    if getattr(args, "poster", None):
+        from engine.poster import save_poster
+        from studio.build import build_composition as _build
+        save_poster(_build(proj), args.poster)
+        print(f"Poster -> {args.poster}")
+
+
+def cmd_readcheck(args):
+    if getattr(args, "spec", None):
+        from studio.build import build_composition
+        from studio.project import load_project
+        comp = build_composition(load_project(args.spec))
+    else:
+        comp = load_composition_from_script(args.script)
+    from engine.readcheck import readcheck
+    r = readcheck(comp, cps=args.cps, cjk_cps=args.cjk_cps, pad=args.pad,
+                  min_sec=args.min, step=args.step)
+    sys.exit(0 if r["ok"] else 1)
+
+
+def cmd_poster(args):
+    if getattr(args, "spec", None):
+        from studio.build import build_composition
+        from studio.project import load_project
+        comp = build_composition(load_project(args.spec))
+    else:
+        comp = load_composition_from_script(args.script)
+    from engine.poster import save_poster
+    at = args.at
+    path = save_poster(comp, args.out, at_sec=at, every=args.every,
+                       max_side=args.max_side)
+    frame = int((at if at is not None else 0) * comp.fps)
+    print(f"Poster tersimpan -> {path}" + (f" (detik {at})" if at is not None else ""))
+
+
 def main():
     parser = argparse.ArgumentParser(prog="mini-remotion", description="CLI Engine Motion Graphics Python")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -230,6 +301,40 @@ def main():
     p_check.add_argument("--min-overlap", type=int, default=8, help="Toleransi tumpang tindih px (default 8)")
     p_check.add_argument("--out-dir", default="_qc", help="Folder output contact sheet")
     p_check.set_defaults(func=cmd_check)
+
+    p_spec = sub.add_parser("render-spec", help="Render dari file proyek JSON (Mini-Remotion Studio)")
+    p_spec.add_argument("project", help="Path file proyek .json")
+    p_spec.add_argument("--out", default=None, help="Override path output MP4")
+    p_spec.add_argument("--bgm", default=None, help="Override musik latar sintetis: calm | energetic")
+    p_spec.add_argument("--sfx", default=None,
+                        help='Tambahan SFX: "whoosh@0.5,click@3.2" atau "auto" '
+                             '(turunkan dari timeline)')
+    p_spec.add_argument("--poster", default=None, help="Simpan poster ke path ini")
+    p_spec.add_argument("--style", default=None, help="Terapkan STYLE.md ke proyek")
+    p_spec.add_argument("--readcheck", action="store_true",
+                        help="Cek keterbacaan teks sebelum render (gagal = berhenti)")
+    p_spec.set_defaults(func=cmd_render_spec)
+
+    for name, fn, helptext in (
+        ("readcheck", cmd_readcheck, "Cek keterbacaan teks (waktu baca cukup?)"),
+        ("poster", cmd_poster, "Simpan satu frame terbaik sebagai poster"),
+    ):
+        p = sub.add_parser(name, help=helptext)
+        p.add_argument("script", nargs="?", default=None,
+                       help="Path ke file Python yang mendefinisikan `comp`")
+        p.add_argument("--spec", default=None, help="Alternatif: file proyek JSON")
+        if name == "readcheck":
+            p.add_argument("--cps", type=float, default=15.0, help="Karakter/detik Latin (15)")
+            p.add_argument("--cjk-cps", type=float, default=4.5, help="Karakter/detik CJK (4.5)")
+            p.add_argument("--pad", type=float, default=1.5, help="Waktu baca tambahan (1.5s)")
+            p.add_argument("--min", type=float, default=1.5, help="Minimum tampil (1.5s)")
+            p.add_argument("--step", type=float, default=0.05, help="Resolusi sampling (0.05s)")
+        else:
+            p.add_argument("--out", default="poster.jpg", help="Path poster")
+            p.add_argument("--at", type=float, default=None, help="Paksa detik tertentu")
+            p.add_argument("--every", type=float, default=0.25, help="Sampling tiap N detik")
+            p.add_argument("--max-side", type=int, default=None, help="Perkecil sisi terpanjang")
+        p.set_defaults(func=fn)
 
     args = parser.parse_args()
     args.func(args)

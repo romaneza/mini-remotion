@@ -61,6 +61,57 @@ chmod +x ~/.local/bin/mini-remotion
 
 ## Pemakaian
 
+### 0. Aplikasi desktop (Studio) — tanpa tulis kode
+
+Ada GUI Tkinter di atas engine yang sama: pilih/buka proyek, isi form, lihat
+preview, lalu tekan Render.
+
+```bash
+python3 app.py                 # atau: .venv/bin/python app.py
+python3 app.py contoh_proyek.json
+```
+
+> **Panduan bergambar (PDF):** `panduan_studio_mini_remotion.pdf` — penjelasan
+> langkah demi langkah berbahasa Indonesia. Regenerasi dengan
+> `zcode-python gen_pdf_studio.py` (butuh ReportLab; `zcode-python` sudah punya).
+
+Tidak perlu dependency baru — GUI memakai Tkinter bawaan Python dan engine yang
+sudah ada. Yang bisa dilakukan di dalamnya:
+
+- **Editor scene**: tambah / duplikat / hapus / pindah urutan scene.
+- **Editor komponen**: pohon komponen + form otomatis untuk `VStack`, `Stack`,
+  `Text`, `Badge`, `ImageBox`, `CaptionHighlight` (termasuk pilihan animasi &
+  transisi).
+- **Preview** frame real-time + scrubber waktu.
+- **Pengaturan proyek**: resolusi/FPS, warna & gradient latar, grain, vignette,
+  gerak kamera, voiceover, BGM, SFX, kualitas render.
+- **Auto-caption dari naskah**: transkripsi audio → align naskah → caption
+  tersinkron (opsional ekspor SRT).
+- **QC tata letak**, **Preset tema**, **Render MP4**.
+
+Proyek disimpan sebagai **satu file JSON** (`contoh_proyek.json`, lihat skema di
+`studio/project.py`). File itu juga bisa dirender tanpa GUI:
+
+```bash
+python cli.py render-spec contoh_proyek.json --out hasil.mp4 --bgm calm
+```
+
+> Impor adegan lama: **Berkas → Impor scene.py → proyek** mengubah `scene.py`
+> menjadi proyek JSON. Catatan: `ImageBox` menyimpan path gambarnya di spec,
+> jadi impor dari kode yang memakai `ImageBox` akan kehilangan path (isi ulang
+> lewat form).
+
+**Kalau ada error paket** (`No module named 'scipy'`, dll): pastikan app jalan
+dari `.venv` proyek. Launcher `app.py` otomatis pindah ke sana — cek dengan:
+
+```bash
+python3 app.py --print-env     # tampilkan interpreter & paket yang terpakai
+```
+
+Kalau `sys.prefix` bukan folder `.venv`, interpreter yang dipakai tidak lengkap
+(mis. Python framework sistem punya Pillow+Tkinter tapi tanpa SciPy). Paksa:
+`.venv/bin/python app.py`, atau lewati auto-pindah dengan `MINI_REMOTION_NO_VENV=1`.
+
 ### 1. Tulis `scene.py`
 
 ```python
@@ -81,6 +132,12 @@ comp.add_sequence(Sequence(
 ```
 
 ### 2. Render / preview
+
+> **Penting:** semua perintah `cli.py` di bawah mengasumsikan Python yang aktif adalah
+> `.venv` proyek. Paling aman pakai wrapper `mini-remotion` (lihat
+> [Instalasi](#instalasi)), atau tulis `.venv/bin/python cli.py ...`.
+> Kalau memakai `python3` sistem, render biasa jalan tapi **BGM/SFX dan caption gagal**
+> (`No module named 'scipy'`, atau faster-whisper tidak ada).
 
 ```bash
 # Render video (sinkron durasi ke audio, opsional)
@@ -275,19 +332,119 @@ Semua komponen menerima `anim`, `delay_sec`, `distance`, `anim_duration`, `opaci
 | `auto_duck(bgm, vo)` | Turunkan BGM saat VO aktif (sidechain RMS) |
 | `parse_sfx_spec("whoosh@0.5,click@2.0")` | Parse spec SFX jadi list item |
 
-## Pasang sebagai Skill AI (opsional)
+## Kualitas: cek sebelum render
 
-`SKILL.md` di repo ini adalah versi master. Daftarkan sebagai symlink ke folder skills agent supaya selalu ikut update:
+Empat pemeriksaan yang menangkap masalah sebelum video jadi.
+
+### 1. Keterbacaan teks (`readcheck`)
+
+Teks harus bertahan lama cukup untuk dibaca:
+`waktu tampil penuh >= (jumlah karakter / 15 per detik) + 1,5 s` (minimum 1,5 s).
 
 ```bash
-REPO="$HOME/Documents/Bikin video dari coding/mini_remotion"
-for d in ~/.claude/skills ~/.config/opencode/skills ~/.codex/skills ~/.gemini/skills; do
-  mkdir -p "$d/mini-remotion"
-  ln -sf "$REPO/SKILL.md" "$d/mini-remotion/SKILL.md"
-done
+mini-remotion readcheck scene.py
+mini-remotion readcheck --spec contoh_proyek.json
+python cli.py render-spec p.json --readcheck      # berhenti kalau ada yang gagal
 ```
 
-Dengan begitu agent bisa langsung bikin & render video tanpa ngarang API.
+Exit code 1 kalau ada teks yang terlalu cepat hilang.
+
+### 2. Jeda dramatis (`silence`)
+
+Menghentikan musik & SFX di rentang tertentu (VO tetap) untuk memberi tekanan.
+
+```python
+Sequence(start_sec=6.6, duration_sec=9.7, root=..., silence=[(3.2, 3.8)])
+```
+Di JSON: `"silence": [[3.2, 3.8]]`. Di Studio: field **Jeda dramatis**.
+
+### 3. SFX otomatis dari timeline
+
+Cue dihitung dari struktur scene, jadi tidak tertinggal saat durasi berubah:
+
+```bash
+mini-remotion render-spec p.json --sfx auto
+```
+Tanpa ini, cue yang ditulis tangan (`whoosh@10.4`) bisa jatuh di luar scene
+yang durasinya berubah.
+
+### 4. Poster otomatis
+
+Memilih frame paling informatif (tengah scene, teks tampil penuh, teks terbanyak):
+
+```bash
+mini-remotion poster scene.py --out poster.jpg
+mini-remotion render-spec p.json --poster poster.jpg
+```
+
+## Style sebagai kontrak visual (`STYLE.md`)
+
+Satu berkas berisi palet + tipografi yang dibaca agent, supaya warna punya arti
+dan konsisten sepanjang film. Contoh: [`styles/kertas-teknis.md`](styles/kertas-teknis.md).
+
+```markdown
+---
+name: Kertas Teknis
+palette:
+  bg: [243, 240, 234]
+  ink: [37, 40, 45]
+  accent: "#e8472a"
+typography:
+  size_title: 66
+  size_caption: 42
+---
+## Aturan
+- Satu aksen per adegan.
+```
+
+```bash
+mini-remotion render-spec p.json --style styles/kertas-teknis.md
+```
+Di Studio: **Alat → Terapkan Style (STYLE.md)**.
+
+## Pasang sebagai Skill AI
+
+`SKILL.md` di repo ini adalah **versi master** untuk semua tool. Skill ini
+mendokumentasikan dua cara menulis video — `scene.py` (Python) dan `project.json`
+(format Studio) — plus alur storyboard+VO, jadi agent bisa langsung mengerjakan
+tanpa menebak API.
+
+Satu perintah untuk memasang / menyegarkan ke semua tool:
+
+```bash
+cd "/Users/klerengvideo/Documents/Bikin video dari coding/mini_remotion"
+./install_skill.sh          # salin SKILL.md ke tiap tool + symlink untuk ZCode
+./install_skill.sh link     # symlink semuanya (auto-update saat SKILL.md diubah)
+```
+
+Target default: Claude Code (`.claude`), Codex CLI (`.codex`), Gemini CLI (`.gemini`),
+opencode (`.config/opencode`), dan symlink untuk ZCode (`.zcode`).
+Skrip ini idempotent, memverifikasi md5 tiap lokasi, dan membersihkan sisa instalasi lama.
+**Jalankan ulang setiap kali `SKILL.md` diubah.**
+
+### Cara memanggil skill-nya
+
+Tidak ada slash-command. Tiap tool memilih skill **otomatis** dari kolom `description`
+saat tugasmu cocok. Cukup jelaskan pekerjaannya dan sebut nama alatnya:
+
+> "Pakai skill **mini-remotion**, buatkan video dari `storyboard.md` + `vo.mp3`,
+> tulis sebagai `project.json`."
+
+Pemicu yang dikenali: video motion graphics, explainer, kinetic typography,
+auto-caption dari audio.
+
+### Alur: dari storyboard + VO jadi video
+
+1. Pilih format: **`scene.py`** (kalau butuh logika/loop) atau **`project.json`**
+   (kalau storyboard sudah jelas dan mau dirapikan di aplikasi).
+2. Soal timing VO: jangan menebak. Beri tahu agent panjang VO-nya, **atau** biarkan
+   dihitung alat lewat **Auto-caption dari naskah** di Studio (audio + naskah satu
+   kalimat per baris). Ingat: kalau `audio.voiceover` diisi, durasi total video
+   mengikuti panjang audio.
+3. Agent menulis file JSON/kode, render dengan `render-spec`/`render`, lalu kamu
+   bisa buka JSON itu di Studio untuk dirapikan.
+4. Sudah punya `scene.py` lama? Di Studio: **Berkas → Impor scene.py → proyek**
+   mengubahnya jadi proyek JSON.
 
 ## Lisensi
 
